@@ -1,30 +1,67 @@
 const formatNumber = value => new Intl.NumberFormat('en').format(value);
+const setText = (id, value) => {
+  const element = document.getElementById(id);
+  if (element) element.textContent = value;
+};
 
-async function loadStats() {
-  try {
-    const scratch = await fetch('https://api.scratch.mit.edu/users/FRIDAY147').then(r => r.ok ? r.json() : null);
-    if (scratch) {
-      document.getElementById('scratchFollowers').textContent = formatNumber(scratch.stats?.followers ?? 0);
-    }
-
-    const projects = await fetch('https://api.scratch.mit.edu/users/FRIDAY147/projects?limit=40&offset=0').then(r => r.ok ? r.json() : []);
-    if (Array.isArray(projects) && projects.length) {
-      const total = projects.reduce((sum, project) => sum + (project.stats?.views ?? 0), 0);
-      document.getElementById('scratchViews').textContent = formatNumber(total);
-      document.getElementById('combinedViews').textContent = formatNumber(total);
-    }
-  } catch (error) {
-    console.info('Scratch public stats could not be loaded:', error);
-  }
-
-  const fallback = '—';
-  ['scratchFollowers', 'scratchViews', 'itchViews', 'combinedViews', 'messageRecord'].forEach(id => {
-    const element = document.getElementById(id);
-    if (!element.textContent || element.textContent === fallback) element.textContent = 'N/A';
-  });
+async function getJson(url) {
+  const response = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!response.ok) throw new Error(`Request failed (${response.status}): ${url}`);
+  return response.json();
 }
 
-loadStats();
+async function loadScratchStats() {
+  try {
+    const user = await getJson('https://api.scratch.mit.edu/users/FRIDAY147');
+    const followers = user.stats?.followers;
+    if (Number.isFinite(followers)) setText('scratchFollowers', formatNumber(followers));
+  } catch (error) {
+    console.warn('Could not load Scratch profile stats:', error);
+    setText('scratchFollowers', 'Unavailable');
+  }
+
+  try {
+    const projects = await getJson('https://api.scratch.mit.edu/users/FRIDAY147/projects?limit=40&offset=0');
+    if (!Array.isArray(projects)) throw new Error('Scratch returned an unexpected projects response');
+
+    // Project-list responses normally include views. If they do not, request
+    // each public project's details separately so one missing field won't
+    // prevent the rest of the stats from loading.
+    const results = await Promise.all(projects.map(async project => {
+      if (Number.isFinite(project.stats?.views)) return project.stats.views;
+      try {
+        const details = await getJson(`https://api.scratch.mit.edu/projects/${project.id}`);
+        return Number.isFinite(details.stats?.views) ? details.stats.views : null;
+      } catch (error) {
+        console.warn(`Could not load Scratch project ${project.id}:`, error);
+        return null;
+      }
+    }));
+
+    const availableViews = results.filter(Number.isFinite);
+    if (availableViews.length) {
+      const total = availableViews.reduce((sum, views) => sum + views, 0);
+      setText('scratchViews', formatNumber(total));
+      // itch.io does not expose a public view-count endpoint, so don't present
+      // a Scratch-only total as a combined Scratch + itch.io number.
+      setText('combinedViews', 'Partial');
+    } else {
+      setText('scratchViews', 'Unavailable');
+      setText('combinedViews', 'Unavailable');
+    }
+  } catch (error) {
+    console.warn('Could not load Scratch projects:', error);
+    setText('scratchViews', 'Unavailable');
+    setText('combinedViews', 'Unavailable');
+  }
+}
+
+// itch.io's creator statistics require authenticated access; Scratch does not
+// expose a public message-count API. Keep those limitations explicit instead
+// of displaying misleading zeros.
+setText('itchViews', 'Not public');
+setText('messageRecord', 'Not public');
+loadScratchStats();
 
 const observer = new IntersectionObserver(entries => {
   entries.forEach(entry => {
