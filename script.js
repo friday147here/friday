@@ -13,8 +13,12 @@ async function getJson(url) {
 async function loadScratchStats() {
   try {
     const user = await getJson('https://api.scratch.mit.edu/users/FRIDAY147');
-    const followers = user.stats?.followers;
-    if (Number.isFinite(followers)) setText('scratchFollowers', formatNumber(followers));
+    const followers = user.statistics?.followers ?? user.stats?.followers;
+    if (Number.isFinite(followers)) {
+      setText('scratchFollowers', formatNumber(followers));
+    } else {
+      throw new Error('Scratch profile did not include a follower count');
+    }
   } catch (error) {
     console.warn('Could not load Scratch profile stats:', error);
     setText('scratchFollowers', 'Unavailable');
@@ -61,7 +65,9 @@ async function loadScratchStats() {
 // of displaying misleading zeros.
 setText('itchViews', 'Not public');
 setText('messageRecord', 'Not public');
+setText('scratchFollowers', 'Loading…');
 loadScratchStats();
+setInterval(loadScratchStats, 5 * 60 * 1000);
 
 const observer = new IntersectionObserver(entries => {
   entries.forEach(entry => {
