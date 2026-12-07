@@ -10,20 +10,74 @@ async function getJson(url) {
   return response.json();
 }
 
-async function loadScratchStats() {
+function findFollowerCount(data) {
+  const candidates = [
+    data?.followerCount,
+    data?.followers,
+    data?.statistics?.followers,
+    data?.stats?.followers,
+    data?.user?.followerCount,
+    data?.user?.statistics?.followers,
+    data?.user?.stats?.followers,
+  ];
+  return candidates.find(value => Number.isSafeInteger(value) && value >= 0);
+}
+
+async function loadScratchFollowers() {
+  setText('scratchFollowers', 'Loading…');
+
+  // ScratchStats aggregates profile stats into a single followerCount value.
+  try {
+    const stats = await getJson('https://scratchstats.org/api/stats/user/FRIDAY147');
+    const followers = findFollowerCount(stats);
+    if (followers !== undefined) {
+      setText('scratchFollowers', formatNumber(followers));
+      return;
+    }
+  } catch (error) {
+    console.warn('Could not load follower count from ScratchStats:', error);
+  }
+
+  // Try the public Scratch profile response in case it includes a count.
   try {
     const user = await getJson('https://api.scratch.mit.edu/users/FRIDAY147');
-    const followers = user.statistics?.followers ?? user.stats?.followers;
-    if (Number.isFinite(followers)) {
+    const followers = findFollowerCount(user);
+    if (followers !== undefined) {
       setText('scratchFollowers', formatNumber(followers));
-    } else {
-      throw new Error('Scratch profile did not include a follower count');
+      return;
     }
   } catch (error) {
     console.warn('Could not load Scratch profile stats:', error);
-    setText('scratchFollowers', 'Unavailable');
   }
 
+  // The official followers endpoint returns pages of users, not a total.
+  // Count pages until the last page; stop at a safety limit rather than show
+  // a misleading partial count if the account is exceptionally large.
+  try {
+    const pageSize = 40;
+    const maxPages = 100;
+    let total = 0;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      const followers = await getJson(
+        `https://api.scratch.mit.edu/users/FRIDAY147/followers?limit=${pageSize}&offset=${page * pageSize}`
+      );
+      if (!Array.isArray(followers)) throw new Error('Unexpected Scratch followers response');
+      total += followers.length;
+      if (followers.length < pageSize) {
+        setText('scratchFollowers', formatNumber(total));
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    throw new Error('Follower count exceeds the safe pagination limit');
+  } catch (error) {
+    console.warn('Could not calculate Scratch follower count:', error);
+    setText('scratchFollowers', 'Unavailable');
+  }
+}
+
+async function loadScratchViews() {
   try {
     const projects = await getJson('https://api.scratch.mit.edu/users/FRIDAY147/projects?limit=40&offset=0');
     if (!Array.isArray(projects)) throw new Error('Scratch returned an unexpected projects response');
@@ -65,9 +119,12 @@ async function loadScratchStats() {
 // of displaying misleading zeros.
 setText('itchViews', 'Not public');
 setText('messageRecord', 'Not public');
-setText('scratchFollowers', 'Loading…');
-loadScratchStats();
-setInterval(loadScratchStats, 5 * 60 * 1000);
+loadScratchFollowers();
+loadScratchViews();
+setInterval(() => {
+  loadScratchFollowers();
+  loadScratchViews();
+}, 5 * 60 * 1000);
 
 const observer = new IntersectionObserver(entries => {
   entries.forEach(entry => {
